@@ -112,7 +112,7 @@ body { color: var(--ink); font-family: var(--font-body); -webkit-font-smoothing:
 .forecast-slot .temp { font-family: var(--font-head); font-size: 68px; font-weight: 400; line-height: 0.9; text-align: right; white-space: nowrap; }
 .forecast-slot .hilo small { margin-left: 6px; font-size: 38px; color: var(--ink-soft); }
 .forecast-slot .hilo small::before { content: "/ "; color: var(--line); }
-.condition { grid-column: 1 / -1; overflow: hidden; font-size: 25px; font-weight: 900; line-height: 1.15; white-space: nowrap; text-overflow: ellipsis; }
+.slot-condition { grid-column: 1 / -1; overflow: hidden; font-size: 25px; font-weight: 900; line-height: 1.15; white-space: nowrap; text-overflow: ellipsis; }
 .slot-detail { grid-column: 1 / -1; display: flex; align-items: center; gap: 22px; font-size: 20px; font-weight: 800; color: var(--ink-soft); white-space: nowrap; }
 .slot-detail small { font-size: 15px; font-weight: 700; }
 .precip, .wind { display: inline-flex; align-items: center; gap: 8px; }

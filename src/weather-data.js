@@ -35,6 +35,61 @@ export function pickObservation(features) {
     && newest - Date.parse(props.timestamp) <= MAX_FALLBACK_AGE_MS) || reports[0];
 }
 
+// Condition text from METAR weather codes and sky cover, worded like NWS textDescription.
+const WEATHER_CODES = [
+  [/TS/, "Thunderstorm", false], [/FZ(RA|DZ)/, "Freezing Rain", true], [/PL/, "Sleet", true], [/GR|GS/, "Hail", false],
+  [/SN/, "Snow", true], [/RA/, "Rain", true], [/DZ/, "Drizzle", true], [/FG/, "Fog", false], [/BR/, "Mist", false],
+  [/HZ/, "Haze", false], [/FU/, "Smoke", false], [/DU|SA/, "Blowing Dust", false]
+];
+const SKY_WORDS = { CLR: 0, SKC: 0, FEW: 1, SCT: 2, BKN: 3, OVC: 4, VV: 4 };
+
+export function metarDescription(wxcodes, skyCovers = []) {
+  const codes = (wxcodes || []).filter(Boolean);
+  for (const [pattern, name, hasIntensity] of WEATHER_CODES) {
+    const code = codes.find((value) => pattern.test(value));
+    if (!code) continue;
+    const intensity = hasIntensity ? (code.startsWith("-") ? "Light " : code.startsWith("+") ? "Heavy " : "") : "";
+    return `${intensity}${name}${/SH/.test(code) && /Rain|Snow/.test(name) ? " Showers" : ""}`;
+  }
+  const cover = Math.max(-1, ...skyCovers.filter((value) => value in SKY_WORDS).map((value) => SKY_WORDS[value]));
+  return cover < 0 ? null : ["Clear", "Mostly Clear", "Partly Cloudy", "Mostly Cloudy", "Overcast"][cover];
+}
+
+const fahrenheitToCelsius = (value) => (Number.isFinite(value) ? ((value - 32) * 5) / 9 : null);
+
+// An Iowa Environmental Mesonet "currents" record in the shape of an NWS observation, so either
+// source renders the same way. IEM ingests METARs within minutes; api.weather.gov can lag an hour.
+export function iemToObservation(record) {
+  if (!record || !Number.isFinite(Date.parse(record.utc_valid))) return null;
+  const temperature = fahrenheitToCelsius(record.tmpf);
+  const feels = fahrenheitToCelsius(record.feel);
+  const measure = (value, unitCode) => ({ value: Number.isFinite(value) ? value : null, unitCode });
+  return {
+    timestamp: record.utc_valid,
+    textDescription: metarDescription(record.wxcodes, [record.skyc1, record.skyc2, record.skyc3, record.skyc4]),
+    temperature: measure(temperature, "wmoUnit:degC"),
+    dewpoint: measure(fahrenheitToCelsius(record.dwpf), "wmoUnit:degC"),
+    relativeHumidity: measure(record.relh, "wmoUnit:percent"),
+    windSpeed: measure(record.sknt, "wmoUnit:kn"),
+    windDirection: measure(record.sknt > 0 ? record.drct : null, "wmoUnit:degree_(angle)"),
+    windGust: measure(record.gust, "wmoUnit:kn"),
+    windChill: measure(feels !== null && temperature !== null && feels < temperature ? feels : null, "wmoUnit:degC"),
+    heatIndex: measure(feels !== null && temperature !== null && feels > temperature ? feels : null, "wmoUnit:degC")
+  };
+}
+
+// NWS uses ICAO ids (KOLU); IEM drops the K for contiguous-US airports (OLU).
+export function iemStationId(stationIdentifier) {
+  return /^K[A-Z0-9]{3}$/.test(stationIdentifier) ? stationIdentifier.slice(1) : stationIdentifier;
+}
+
+// The newest report with a temperature, from any source. Each candidate is { props, station }.
+export function newestObservation(candidates) {
+  return candidates
+    .filter((candidate) => candidate?.props && Number.isFinite(candidate.props.temperature?.value))
+    .sort((a, b) => Date.parse(b.props.timestamp) - Date.parse(a.props.timestamp))[0] || null;
+}
+
 // ASOS stations report hourly and NWS takes a few minutes to publish, so a normal report can be
 // up to about an hour and ten minutes old. Older than this, the display stops calling it "current".
 export const STALE_OBSERVATION_MINUTES = 75;
@@ -79,6 +134,7 @@ export function interpolateWind(stations, longitude, latitude) {
 export function formatObservedWind(windSpeed, windDirection, windGust) {
   const speed = milesPerHour(windSpeed);
   if (speed === null) return "Unavailable";
+  if (Math.round(speed) === 0) return "Calm";
   const direction = Number.isFinite(windDirection?.value)
     ? ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(windDirection.value / 45) % 8]
     : "Variable";

@@ -140,3 +140,33 @@ test("wind arrow points where the wind blows to, and speeds summarise ranges", (
   assert.deepEqual(windSpeedSummary("5 to 10 mph"), { text: "5–10", top: 10 });
   assert.match(weatherIconSvg("storm", "Thunderstorms"), /wx-bolt/);
 });
+
+import { iemStationId, iemToObservation, metarDescription, newestObservation } from "../src/weather-data.js";
+
+test("METAR codes and sky cover become NWS-style condition text", () => {
+  assert.equal(metarDescription(null, ["CLR"]), "Clear");
+  assert.equal(metarDescription([], ["FEW", "BKN"]), "Mostly Cloudy");
+  assert.equal(metarDescription(["-RA", "BR"], ["OVC"]), "Light Rain");
+  assert.equal(metarDescription(["+TSRA"], ["BKN"]), "Thunderstorm");
+  assert.equal(metarDescription(["-SHSN"], ["OVC"]), "Light Snow Showers");
+  assert.equal(metarDescription(["FZDZ"], []), "Freezing Rain");
+  assert.equal(metarDescription(null, []), null);
+});
+
+test("IEM records convert to NWS-shaped observations and the newest source wins", () => {
+  const props = iemToObservation({ utc_valid: "2026-12-17T19:56:00Z", tmpf: 43, dwpf: 20, relh: 39.4, sknt: 5, drct: 210, gust: null, feel: 39.5, skyc1: "CLR", wxcodes: null });
+  assert.equal(props.textDescription, "Clear");
+  assert.equal(Math.round(props.temperature.value * 10) / 10, 6.1);
+  assert.equal(formatObservedWind(props.windSpeed, props.windDirection, props.windGust), "6 mph SW");
+  assert.ok(props.windChill.value < props.temperature.value);
+  assert.equal(iemStationId("KOLU"), "OLU");
+  assert.equal(iemStationId("PAFA"), "PAFA");
+  const nws = { station: "nws", props: { timestamp: "2026-12-17T19:15:00Z", temperature: { value: 6 } } };
+  const iem = { station: "iem", props };
+  assert.equal(newestObservation([nws, iem]).station, "iem");
+  assert.equal(newestObservation([nws, { station: "empty", props: { timestamp: "2026-12-17T20:30:00Z", temperature: { value: null } } }]).station, "nws");
+});
+
+test("still air reads as Calm", () => {
+  assert.equal(formatObservedWind({ value: 0, unitCode: "wmoUnit:kn" }, { value: 0 }), "Calm");
+});

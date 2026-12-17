@@ -1,7 +1,7 @@
 import "./style.css";
 import { getOffice } from "./offices.js";
 import { createWeatherMap, RADAR_LEGEND } from "./map.js";
-import { formatObservedWind, observationAge, pickObservation } from "./weather-data.js";
+import { formatObservedWind, iemStationId, iemToObservation, newestObservation, observationAge, pickObservation } from "./weather-data.js";
 import { conditionKind, shortCondition, weatherIconSvg, windSpeedSummary, windTowardDegrees } from "./weather-icons.js";
 
 const office = getOffice();
@@ -17,6 +17,9 @@ let weatherSources;
 let forecastView = "hourly";
 let forecastRotationTimer;
 let observedAt = null;
+let observedStation = null;
+const IEM_HOST = "https://mesonet.agron.iastate.edu";
+const OBSERVATION_RADIUS_MILES = 30;
 
 document.title = `${office.name} Weather`;
 $("#app").innerHTML = `
@@ -104,8 +107,7 @@ function miles(meters) {
   return `${Math.round(meters / 1609.344)} mi`;
 }
 
-function stationLabel() {
-  const station = weatherSources.station;
+function stationLabel(station = weatherSources.station) {
   return `${station.name} (${station.stationIdentifier}), ${miles(station.distance.value)} from ${office.name}`;
 }
 
@@ -117,25 +119,47 @@ function renderObservationAge() {
   $("#conditions").classList.toggle("is-stale", age.stale);
   $("#conditions-title").textContent = age.stale ? "Last Observed" : "Current Conditions";
   $("#observed-time").textContent = formatTime(new Date(observedAt));
+  const id = (observedStation || weatherSources.station).stationIdentifier;
   $("#observed-age").textContent = age.stale
-    ? `No newer report from ${weatherSources.station.stationIdentifier} for ${age.text.replace(" ago", "")}`
-    : `Observed ${age.text} at ${weatherSources.station.stationIdentifier}`;
+    ? `No newer report from ${id} for ${age.text.replace(" ago", "")}`
+    : `Observed ${age.text} at ${id}`;
+}
+
+// The nearest station's NWS report, plus IEM's copy of the nearby stations' latest METARs.
+// The newest nearest-station report wins; if even that is stale, the freshest station within
+// OBSERVATION_RADIUS_MILES stands in, and the card names whichever station was used.
+async function loadObservation() {
+  const [nws, iem] = await Promise.allSettled([
+    fetchJson(weatherSources.observation),
+    fetchJson(`${IEM_HOST}/api/1/currents.json?${weatherSources.candidates.map((station) => `station=${iemStationId(station.stationIdentifier)}`).join("&")}`)
+  ]);
+  const iemRecords = new Map((iem.value?.data || []).map((record) => [record.station, record]));
+  const fromIem = (station) => ({ station, props: iemToObservation(iemRecords.get(iemStationId(station.stationIdentifier))) });
+  const nearest = newestObservation([{ station: weatherSources.station, props: pickObservation(nws.value?.features) }, fromIem(weatherSources.station)]);
+  if (nearest && !observationAge(nearest.props.timestamp).stale) return nearest;
+  const fresher = weatherSources.candidates.slice(1).map(fromIem)
+    .find((candidate) => candidate.props && Number.isFinite(candidate.props.temperature?.value) && !observationAge(candidate.props.timestamp).stale);
+  return fresher || nearest;
 }
 
 async function initializeWeatherSources() {
   const point = await fetchJson(`${NWS_HOST}/points/${office.coordinates.latitude},${office.coordinates.longitude}`);
   const props = point.properties;
   const stations = await fetchJson(props.observationStations);
-  const nearestStation = stations.features
-    .filter((station) => station.properties?.stationIdentifier)
-    .sort((a, b) => a.properties.distance.value - b.properties.distance.value)[0];
+  const sorted = stations.features
+    .map((station) => station.properties)
+    .filter((station) => station?.stationIdentifier && Number.isFinite(station.distance?.value))
+    .sort((a, b) => a.distance.value - b.distance.value);
+  const nearestStation = sorted[0];
   if (!nearestStation) throw new Error("NWS point returned no observation stations");
+  const candidates = [nearestStation, ...sorted.slice(1).filter((station) => station.distance.value <= OBSERVATION_RADIUS_MILES * 1609.344)].slice(0, 5);
   weatherSources = {
     daily: props.forecast,
     hourly: props.forecastHourly,
     office: props.forecastOffice.split("/").pop(),
-    station: nearestStation.properties,
-    observation: `${NWS_HOST}/stations/${nearestStation.properties.stationIdentifier}/observations?limit=12`
+    station: nearestStation,
+    candidates,
+    observation: `${NWS_HOST}/stations/${nearestStation.stationIdentifier}/observations?limit=12`
   };
   $("#observation-note").textContent = `Observations: ${stationLabel()}.`;
   $("#forecast-updated").textContent = `NWS ${weatherSources.office}`;
@@ -148,13 +172,15 @@ function setPill(selector, state, text) {
 
 async function loadWeather() {
   try {
-    const [observations, hourlyForecast, dailyForecast] = await Promise.all([
-      fetchJson(weatherSources.observation),
+    const [observation, hourlyForecast, dailyForecast] = await Promise.all([
+      loadObservation(),
       fetchJson(weatherSources.hourly),
       fetchJson(weatherSources.daily)
     ]);
-    const props = pickObservation(observations.features);
-    if (!props) throw new Error("NWS returned no recent observations");
+    if (!observation) throw new Error("No recent observations from NWS or IEM");
+    const { props } = observation;
+    observedStation = observation.station;
+    $("#observation-note").textContent = `Observations: ${stationLabel(observedStation)}.`;
     const fahrenheit = celsiusToFahrenheit(props.temperature?.value);
     const feels = celsiusToFahrenheit(props.windChill?.value ?? props.heatIndex?.value ?? props.temperature?.value);
     const dewPoint = celsiusToFahrenheit(props.dewpoint?.value);
@@ -220,7 +246,7 @@ function forecastSlot({ heading, period, high, low = null, chance, daily = false
     : `<strong class="temp">${high}°</strong>`;
   return `<article class="forecast-slot${daily ? " daily" : ""}">
     <time>${heading}</time>${weatherIconSvg(conditionKind(period.shortForecast, period.isDaytime), period.shortForecast)}${temps}
-    <span class="condition" title="${period.shortForecast}">${label}</span>
+    <span class="slot-condition" title="${period.shortForecast}">${label}</span>
     <span class="slot-detail"><span class="precip">${DROP_SVG}${chance === null ? "--" : `${chance}%`}</span>${windReadout(period.windDirection, period.windSpeed)}</span>
   </article>`;
 }
