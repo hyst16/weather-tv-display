@@ -19,6 +19,22 @@ export function milesPerHour(measurement) {
   }
 }
 
+const MAX_FALLBACK_AGE_MS = 2 * 60 * 60 * 1000;
+
+// NWS sometimes publishes a station's newest report before its values arrive (temperature,
+// wind and humidity all null). Prefer the newest report with a temperature, but never one
+// more than two hours older than the newest; otherwise keep the newest so nothing stale shows.
+export function pickObservation(features) {
+  const reports = (features || [])
+    .map((feature) => feature?.properties)
+    .filter((props) => props && Number.isFinite(Date.parse(props.timestamp)))
+    .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  if (!reports.length) return null;
+  const newest = Date.parse(reports[0].timestamp);
+  return reports.find((props) => Number.isFinite(props.temperature?.value)
+    && newest - Date.parse(props.timestamp) <= MAX_FALLBACK_AGE_MS) || reports[0];
+}
+
 export function formatObservedWind(windSpeed, windDirection, windGust) {
   const speed = milesPerHour(windSpeed);
   if (speed === null) return "Unavailable";

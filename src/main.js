@@ -1,6 +1,6 @@
 import "./style.css";
 import { getOffice } from "./offices.js";
-import { formatObservedWind } from "./weather-data.js";
+import { formatObservedWind, pickObservation } from "./weather-data.js";
 
 const office = getOffice();
 const RADAR_HOST = "https://mesonet.agron.iastate.edu";
@@ -127,7 +127,7 @@ async function initializeWeatherSources() {
     hourly: props.forecastHourly,
     office: props.forecastOffice.split("/").pop(),
     station: nearestStation.properties,
-    observation: `${NWS_HOST}/stations/${nearestStation.properties.stationIdentifier}/observations/latest`
+    observation: `${NWS_HOST}/stations/${nearestStation.properties.stationIdentifier}/observations?limit=12`
   };
   const officeName = props.forecastOffice.split("/").pop();
   $("#observation-note").textContent = `Current observation: ${weatherSources.station.name} (${weatherSources.station.stationIdentifier}), ${miles(weatherSources.station.distance.value)} from ${office.name}.`;
@@ -137,12 +137,13 @@ async function initializeWeatherSources() {
 
 async function loadWeather() {
   try {
-    const [observation, hourlyForecast, dailyForecast] = await Promise.all([
+    const [observations, hourlyForecast, dailyForecast] = await Promise.all([
       fetchJson(weatherSources.observation),
       fetchJson(weatherSources.hourly),
       fetchJson(weatherSources.daily)
     ]);
-    const props = observation.properties;
+    const props = pickObservation(observations.features);
+    if (!props) throw new Error("NWS returned no recent observations");
     const fahrenheit = celsiusToFahrenheit(props.temperature?.value);
     $("#temperature").innerHTML = fahrenheit === null ? "--<span>°</span>" : `${fahrenheit}<span>°</span>`;
     $("#condition").textContent = props.textDescription || "Conditions unavailable";
