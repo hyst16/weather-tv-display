@@ -8,6 +8,7 @@ Available slides:
 
 - `https://hyst16.github.io/weather-tv-display/david-city-ne/`
 - `https://hyst16.github.io/weather-tv-display/schuyler-ne/`
+- `https://hyst16.github.io/weather-tv-display/syracuse-ne/`
 - `https://hyst16.github.io/weather-tv-display/tarnov-ne/`
 
 The app is intentionally configuration-led: it does not claim that an arbitrary URL represents a business location.
