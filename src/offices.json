@@ -10,7 +10,6 @@
       "coverage": "iem-conus",
       "windowDegrees": { "longitude": 6.8, "latitude": 2.95 }
     },
-    "boundaryOverlay": "nebraska",
     "nearbyCities": [
       ["Omaha", -95.9345, 41.2565, 486051], ["Lincoln", -96.7026, 40.8136, 291082],
       ["Bellevue", -95.8941, 41.1544, 64091], ["Grand Island", -98.3420, 40.9264, 51820],
@@ -33,7 +32,6 @@
       "coverage": "iem-conus",
       "windowDegrees": { "longitude": 6.8, "latitude": 2.95 }
     },
-    "boundaryOverlay": "nebraska",
     "nearbyCities": [
       ["Omaha", -95.9345, 41.2565, 486051], ["Lincoln", -96.7026, 40.8136, 291082],
       ["Bellevue", -95.8941, 41.1544, 64091], ["Grand Island", -98.3420, 40.9264, 51820],
@@ -56,7 +54,6 @@
       "coverage": "iem-conus",
       "windowDegrees": { "longitude": 6.8, "latitude": 2.95 }
     },
-    "boundaryOverlay": "nebraska",
     "nearbyCities": [
       ["Omaha", -95.9345, 41.2565, 486051], ["Lincoln", -96.7026, 40.8136, 291082],
       ["Bellevue", -95.8941, 41.1544, 64091], ["Grand Island", -98.3420, 40.9264, 51820],
@@ -79,7 +76,6 @@
       "coverage": "iem-conus",
       "windowDegrees": { "longitude": 6.8, "latitude": 2.95 }
     },
-    "boundaryOverlay": "nebraska",
     "nearbyCities": [
       ["Omaha", -95.9345, 41.2565, 486051], ["Lincoln", -96.7026, 40.8136, 291082],
       ["Bellevue", -95.8941, 41.1544, 64091], ["Grand Island", -98.3420, 40.9264, 51820],

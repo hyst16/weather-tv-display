@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build && node scripts/generate-pages-routes.mjs",
     "preview": "vite preview",
+    "basemap": "node scripts/build-basemap.mjs",
     "test": "node --test"
   },
   "devDependencies": {

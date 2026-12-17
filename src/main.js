@@ -1,105 +1,96 @@
 import "./style.css";
 import { getOffice } from "./offices.js";
-import { formatObservedWind, pickObservation } from "./weather-data.js";
+import { createWeatherMap, RADAR_LEGEND } from "./map.js";
+import { formatObservedWind, observationAge, pickObservation } from "./weather-data.js";
+import { conditionKind, shortCondition, weatherIconSvg, windSpeedSummary, windTowardDegrees } from "./weather-icons.js";
 
 const office = getOffice();
-const RADAR_HOST = "https://mesonet.agron.iastate.edu";
 const NWS_HOST = "https://api.weather.gov";
 const RADAR_REFRESH_MS = 5 * 60 * 1000;
-const RADAR_FRAME_MS = 900;
+const WIND_REFRESH_MS = 10 * 60 * 1000;
 const DATA_REFRESH_MS = 10 * 60 * 1000;
-const RADAR_BOUNDS = { west: -126, east: -66, south: 24, north: 50 };
-const BOUNDARY_DATA_URL = `${import.meta.env.BASE_URL}boundaries-nebraska-region.json`;
-const $ = (selector) => document.querySelector(selector);
 const FORECAST_ROTATION_MS = 20 * 1000;
+const BASE = import.meta.env.BASE_URL;
+const $ = (selector) => document.querySelector(selector);
+const frontier = office.brand !== "none";
 let weatherSources;
 let forecastView = "hourly";
 let forecastRotationTimer;
+let observedAt = null;
 
-document.title = `${office.name} Weather Display`;
+document.title = `${office.name} Weather`;
 $("#app").innerHTML = `
-  <main class="slide" aria-label="${office.name} weather display">
-    <header class="masthead">
-      <div class="display-identity"><span class="identity-mark"></span><span>REGIONAL WEATHER</span></div>
-      <div class="headline"><span class="eyebrow">LOCAL WEATHER</span><strong>${office.name}, ${office.state}</strong></div>
-      <time id="clock" class="clock"></time>
+  <main class="slide${frontier ? "" : " brand-none"}" aria-label="${office.name} weather display">
+    <header class="top-bar">
+      <img class="brand-logo" src="${BASE}frontier-logo-reversed.svg" alt="Frontier Cooperative" />
+      <div class="title"><span class="title-main">${office.name}</span><span class="title-sub">Local Weather · ${office.state}</span></div>
+      <div class="clock-block"><span id="date" class="clock-date"></span><time id="clock" class="clock-time"></time></div>
     </header>
     <section class="content">
-      <section class="conditions panel" aria-label="Current conditions">
-        <div class="panel-label">CURRENT CONDITIONS</div>
-        <div id="temperature" class="temperature">--<span>°</span></div>
-        <div id="condition" class="condition">Loading NOAA observation…</div>
-        <div class="observation">
-          <div><span>SUSTAINED WIND</span><strong id="wind">--</strong></div>
-          <div><span>HUMIDITY</span><strong id="humidity">--</strong></div>
+      <section id="conditions" class="card conditions" aria-label="Observed conditions">
+        <div class="card-head"><span id="conditions-title">Current Conditions</span><span id="observed-time" class="head-time">--</span></div>
+        <div id="observed-age" class="observed-age">Locating the nearest official station…</div>
+        <div class="conditions-body">
+          <div id="temperature" class="temperature">--<span>°F</span></div>
+          <div id="condition" class="condition">Loading NOAA observation…</div>
+          <dl class="stats">
+            <div><dt>Wind</dt><dd id="wind">--</dd></div>
+            <div><dt>Humidity</dt><dd id="humidity">--</dd></div>
+            <div><dt>Feels Like</dt><dd id="feels-like">--</dd></div>
+            <div><dt>Dew Point</dt><dd id="dew-point">--</dd></div>
+          </dl>
         </div>
-        <p id="observation-note" class="source-note">Locating the nearest official observation station…</p>
+        <p id="observation-note" class="card-foot">NWS observation</p>
       </section>
-      <section class="radar panel" aria-label="Animated precipitation radar">
-        <div class="radar-heading">
-          <div><div class="panel-label">PRECIPITATION RADAR</div><strong>${office.name} regional composite</strong></div>
-          <div id="radar-status" class="data-status loading">Loading frames</div>
+      <section class="card map-card" aria-label="Radar and wind map">
+        <div class="card-head"><span>Radar &amp; Wind</span><span id="radar-status" class="pill loading">Loading</span></div>
+        <div id="weather-map" class="weather-map">
+          <canvas id="map-base"></canvas>
+          <canvas id="map-radar"></canvas>
+          <canvas id="map-wind"></canvas>
+          <svg id="map-labels" class="map-labels" aria-hidden="true"></svg>
+          <div class="map-chip map-time"><span id="map-frame-time">RADAR --</span><span id="map-timeline" class="map-timeline"></span></div>
+          <div class="map-chip map-legend"><span>Rain / Snow</span><span class="legend-ramp" style="background: linear-gradient(90deg, ${RADAR_LEGEND.join(", ")})"></span><span class="legend-ends"><span>Light</span><span>Heavy</span></span></div>
+          <div class="map-chip map-wind-key"><i></i><span id="wind-status">Wind loading…</span></div>
         </div>
-        <div id="radar-map" class="radar-map">
-          <div class="map-grid"></div>
-          <img id="radar-image" alt="Latest NEXRAD precipitation radar mosaic centered on ${office.name}, ${office.state}" />
-          <svg id="geographic-overlay" class="geographic-overlay" viewBox="0 0 1200 520" preserveAspectRatio="none" aria-label="Geographic overlay centered on ${office.name}, ${office.state}"></svg>
-          <div id="geography-status" class="geography-status">BORDERS LOADING</div>
-          <div class="radar-legend"><span>LIGHT</span><i></i><i></i><i></i><i></i><span>HEAVY</span></div>
-        </div>
-        <div class="radar-footer"><span id="frame-time">Awaiting radar imagery</span><span>NOAA NEXRAD mosaic via Iowa Environmental Mesonet</span></div>
+        <p class="card-foot">NOAA MRMS radar via Iowa Environmental Mesonet · Wind streaks from live airport weather stations</p>
       </section>
-      <aside class="forecast panel" aria-label="Forecast">
-        <div class="forecast-heading"><div id="forecast-title" class="panel-label">NEXT HOURS</div><div id="forecast-status" class="data-status loading">Loading</div></div>
-        <div id="forecast-slots" class="forecast-slots" aria-live="polite"><div class="forecast-loading">Loading ${office.name} point forecast…</div></div>
-        <div class="forecast-footer"><span id="forecast-source">OFFICIAL ${office.name.toUpperCase()} POINT FORECAST</span><span id="forecast-updated">NWS SOURCE LOADING</span></div>
+      <aside class="card forecast" aria-label="Forecast">
+        <div class="card-head"><span id="forecast-title">Next Hours</span><span id="forecast-status" class="pill loading">Loading</span></div>
+        <div id="forecast-slots" class="forecast-slots" aria-live="polite"><div class="forecast-loading">Loading ${office.name} forecast…</div></div>
+        <p class="card-foot"><span id="forecast-source">NWS point forecast for ${office.name}</span> · <span id="forecast-updated">loading</span></p>
       </aside>
     </section>
-    <footer class="footer"><span id="system-status">DATA: CONNECTING</span><span>WEATHER AWARENESS DISPLAY — CHECK OFFICIAL ALERTS</span><span id="last-refresh">--</span></footer>
+    <footer class="bottom-bar">
+      <div class="notices"><span id="system-status" class="notice">Data: connecting</span><span id="last-refresh" class="notice">--</span><span class="disclaimer">Weather awareness display — check official alerts</span></div>
+      <img class="fc-badge" src="${BASE}fc-badge.png" alt="Frontier Cooperative" />
+    </footer>
   </main>
 `;
 
-function celsiusToFahrenheit(value) {
-  return value === null || value === undefined ? null : Math.round((value * 9) / 5 + 32);
-}
-
-function radarViewport() {
-  const halfLongitude = office.radar.windowDegrees.longitude / 2;
-  const halfLatitude = office.radar.windowDegrees.latitude / 2;
-  return {
-    west: office.coordinates.longitude - halfLongitude,
-    east: office.coordinates.longitude + halfLongitude,
-    south: office.coordinates.latitude - halfLatitude,
-    north: office.coordinates.latitude + halfLatitude
-  };
-}
-
-function radarSupported() {
-  const viewport = radarViewport();
-  return office.radar.coverage === "iem-conus"
-    && viewport.west >= RADAR_BOUNDS.west && viewport.east <= RADAR_BOUNDS.east
-    && viewport.south >= RADAR_BOUNDS.south && viewport.north <= RADAR_BOUNDS.north;
-}
-
-function stamp() {
-  return new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, hour: "numeric", minute: "2-digit", second: "2-digit", hour12: true }).format(new Date());
-}
+const timeFormat = new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, hour: "numeric", minute: "2-digit", hour12: true });
+const formatTime = (date) => timeFormat.format(date);
 
 function zoneName(date = new Date()) {
   return new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, timeZoneName: "short" })
     .formatToParts(date).find((part) => part.type === "timeZoneName").value;
 }
 
+function celsiusToFahrenheit(value) {
+  return Number.isFinite(value) ? Math.round((value * 9) / 5 + 32) : null;
+}
+
 function updateClock() {
-  $("#clock").textContent = `${stamp()} ${zoneName()}`;
+  const now = new Date();
+  $("#clock").textContent = `${new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, hour: "numeric", minute: "2-digit", hour12: true }).format(now)} ${zoneName(now)}`;
+  $("#date").textContent = new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, weekday: "long", month: "long", day: "numeric" }).format(now);
+  renderObservationAge();
 }
 
 function fitSlideToViewport() {
   const scale = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
-  const width = 1920 * scale;
-  const height = 1080 * scale;
   Object.assign($(".slide").style, {
-    transform: `translate(${(window.innerWidth - width) / 2}px, ${(window.innerHeight - height) / 2}px) scale(${scale})`
+    transform: `translate(${(window.innerWidth - 1920 * scale) / 2}px, ${(window.innerHeight - 1080 * scale) / 2}px) scale(${scale})`
   });
 }
 
@@ -113,9 +104,26 @@ function miles(meters) {
   return `${Math.round(meters / 1609.344)} mi`;
 }
 
+function stationLabel() {
+  const station = weatherSources.station;
+  return `${station.name} (${station.stationIdentifier}), ${miles(station.distance.value)} from ${office.name}`;
+}
+
+// The observation's time sits in the card header. Once the newest usable report is too old, the
+// header stops saying "Current" and turns red so nobody mistakes old numbers for right now.
+function renderObservationAge() {
+  if (!observedAt) return;
+  const age = observationAge(observedAt);
+  $("#conditions").classList.toggle("is-stale", age.stale);
+  $("#conditions-title").textContent = age.stale ? "Last Observed" : "Current Conditions";
+  $("#observed-time").textContent = formatTime(new Date(observedAt));
+  $("#observed-age").textContent = age.stale
+    ? `No newer report from ${weatherSources.station.stationIdentifier} for ${age.text.replace(" ago", "")}`
+    : `Observed ${age.text} at ${weatherSources.station.stationIdentifier}`;
+}
+
 async function initializeWeatherSources() {
-  const pointUrl = `${NWS_HOST}/points/${office.coordinates.latitude},${office.coordinates.longitude}`;
-  const point = await fetchJson(pointUrl);
+  const point = await fetchJson(`${NWS_HOST}/points/${office.coordinates.latitude},${office.coordinates.longitude}`);
   const props = point.properties;
   const stations = await fetchJson(props.observationStations);
   const nearestStation = stations.features
@@ -129,10 +137,13 @@ async function initializeWeatherSources() {
     station: nearestStation.properties,
     observation: `${NWS_HOST}/stations/${nearestStation.properties.stationIdentifier}/observations?limit=12`
   };
-  const officeName = props.forecastOffice.split("/").pop();
-  $("#observation-note").textContent = `Current observation: ${weatherSources.station.name} (${weatherSources.station.stationIdentifier}), ${miles(weatherSources.station.distance.value)} from ${office.name}.`;
-  $("#forecast-source").textContent = `OFFICIAL ${office.name.toUpperCase()} POINT FORECAST`;
-  $("#forecast-updated").textContent = `ISSUED BY NWS ${officeName}`;
+  $("#observation-note").textContent = `Observations: ${stationLabel()}.`;
+  $("#forecast-updated").textContent = `NWS ${weatherSources.office}`;
+}
+
+function setPill(selector, state, text) {
+  $(selector).className = `pill ${state}`;
+  $(selector).textContent = text;
 }
 
 async function loadWeather() {
@@ -145,34 +156,34 @@ async function loadWeather() {
     const props = pickObservation(observations.features);
     if (!props) throw new Error("NWS returned no recent observations");
     const fahrenheit = celsiusToFahrenheit(props.temperature?.value);
-    $("#temperature").innerHTML = fahrenheit === null ? "--<span>°</span>" : `${fahrenheit}<span>°</span>`;
-    $("#condition").textContent = props.textDescription || "Conditions unavailable";
-    $("#wind").textContent = formatObservedWind(props.windSpeed, props.windDirection, props.windGust);
-    $("#humidity").textContent = props.relativeHumidity?.value === null ? "--" : `${Math.round(props.relativeHumidity.value)}%`;
-    $("#observation-note").textContent = `Current observation: ${weatherSources.station.name} (${weatherSources.station.stationIdentifier}), ${miles(weatherSources.station.distance.value)} from ${office.name}. Observed ${new Date(props.timestamp).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: office.timezone })} ${zoneName(new Date(props.timestamp))}.`;
+    const feels = celsiusToFahrenheit(props.windChill?.value ?? props.heatIndex?.value ?? props.temperature?.value);
+    const dewPoint = celsiusToFahrenheit(props.dewpoint?.value);
+    $("#temperature").innerHTML = `${fahrenheit ?? "--"}<span>°F</span>`;
+    $("#condition").textContent = props.textDescription || "Conditions not reported";
+    $("#wind").textContent = formatObservedWind(props.windSpeed, props.windDirection, props.windGust).replace(" · ", "\n");
+    $("#humidity").textContent = Number.isFinite(props.relativeHumidity?.value) ? `${Math.round(props.relativeHumidity.value)}%` : "--";
+    $("#feels-like").textContent = feels === null ? "--" : `${feels}°F`;
+    $("#dew-point").textContent = dewPoint === null ? "--" : `${dewPoint}°F`;
+    observedAt = props.timestamp;
+    renderObservationAge();
 
     const periods = upcomingFullHourPeriods(hourlyForecast.properties.periods || [], new Date());
-    if (periods.length === 4) {
-      cachedHourlyPeriods = periods;
-      cachedDailyPeriods = dailyForecast.properties.periods || [];
-      forecastView = "hourly";
-      renderForecastView(cachedHourlyPeriods, cachedDailyPeriods);
-      startForecastRotation();
-      $("#forecast-status").textContent = "Live";
-      $("#forecast-status").className = "data-status live";
-      $("#forecast-updated").textContent = `ISSUED ${new Date(hourlyForecast.properties.updateTime).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: office.timezone })} ${zoneName()} · NWS ${weatherSources.office}`;
-    } else {
-      throw new Error(`NWS supplied only ${periods.length} future full-hour periods`);
-    }
-    $("#system-status").textContent = "DATA: LIVE NOAA / NWS";
-    $("#last-refresh").textContent = `UPDATED ${stamp()} ${zoneName()}`;
+    if (periods.length !== 4) throw new Error(`NWS supplied only ${periods.length} future full-hour periods`);
+    cachedHourlyPeriods = periods;
+    cachedDailyPeriods = dailyForecast.properties.periods || [];
+    forecastView = "hourly";
+    renderForecastView();
+    startForecastRotation();
+    setPill("#forecast-status", "live", "Live");
+    $("#forecast-updated").textContent = `Issued ${formatTime(new Date(hourlyForecast.properties.updateTime))} ${zoneName()} · NWS ${weatherSources.office}`;
+    $("#system-status").textContent = "Data: live NOAA / NWS";
+    $("#system-status").classList.remove("warn");
+    $("#last-refresh").textContent = `Updated ${formatTime(new Date())}`;
   } catch (error) {
-    $("#condition").textContent = "NOAA conditions unavailable";
-    $("#forecast-slots").innerHTML = `<div class="forecast-loading error-copy">${office.name} point forecast needs four future full-hour periods. Retrying automatically.</div>`;
-    $("#forecast-status").textContent = "Retrying";
-    $("#forecast-status").className = "data-status error";
-    $("#forecast-updated").textContent = "NWS RETRYING";
-    $("#system-status").textContent = "DATA: NWS RETRYING";
+    $("#forecast-slots").innerHTML = `<div class="forecast-loading error-copy">${office.name} forecast is temporarily unavailable. Retrying automatically.</div>`;
+    setPill("#forecast-status", "error", "Retrying");
+    $("#system-status").textContent = "Data: NWS retrying";
+    $("#system-status").classList.add("warn");
     console.warn("NWS weather request failed:", error);
   }
 }
@@ -181,80 +192,69 @@ function upcomingFullHourPeriods(periods, now) {
   const nextHour = new Date(now);
   nextHour.setMinutes(0, 0, 0);
   nextHour.setHours(nextHour.getHours() + 1);
-  const futurePeriods = periods.filter((period) => new Date(period.endTime) > now);
-  return futurePeriods.filter((period) => new Date(period.startTime) >= nextHour).slice(0, 4);
+  return periods.filter((period) => new Date(period.endTime) > now && new Date(period.startTime) >= nextHour).slice(0, 4);
 }
 
-function timingCue(period) {
-  const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, hour: "numeric", hourCycle: "h23" }).format(new Date(period.startTime)));
-  if (hour < 6) return "OVERNIGHT";
-  if (hour < 12) return "THIS MORNING";
-  if (hour < 17) return "THIS AFTERNOON";
-  if (hour < 21) return "EARLY EVENING";
-  return "TONIGHT";
+const DROP_SVG = `<svg class="precip-drop" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c-4 5.5-6.5 9-6.5 12a6.5 6.5 0 0 0 13 0c0-3-2.5-6.5-6.5-12z"/></svg>`;
+
+// Wind arrow on a small dial, pointing where the wind blows to. The arrow glides along its own
+// direction and loops, faster in stronger wind.
+function windReadout(direction, speed) {
+  const { text, top } = windSpeedSummary(speed);
+  const toward = windTowardDegrees(direction);
+  if (top === 0) return `<span class="wind"><span class="wind-dial calm" aria-hidden="true"></span>Calm</span>`;
+  if (toward === null) return `<span class="wind"><span class="wind-dial calm" aria-hidden="true"></span>${text === "--" ? "--" : `Variable ${text} <small>mph</small>`}</span>`;
+  const flow = Math.max(0.8, 2.6 - top * 0.09).toFixed(2);
+  return `<span class="wind" aria-label="Wind from the ${direction} at ${text} mph"><span class="wind-dial" style="--toward:${toward}deg;--flow:${flow}s" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 19V5.5M6.5 11 12 5.5l5.5 5.5"/></svg></span>${direction} ${text} <small>mph</small></span>`;
 }
 
-function weatherSymbol(shortForecast) {
-  const condition = (shortForecast || "").toLowerCase();
-  if (condition.includes("thunder")) return "⚡";
-  if (condition.includes("snow") || condition.includes("flurr") || condition.includes("sleet") || condition.includes("ice")) return "❄";
-  if (condition.includes("rain") || condition.includes("shower") || condition.includes("drizzle")) return "☂";
-  if (condition.includes("fog") || condition.includes("haze") || condition.includes("smoke")) return "≋";
-  if (condition.includes("wind")) return "≋";
-  if (condition.includes("cloud") || condition.includes("overcast")) return condition.includes("partly") || condition.includes("mostly") ? "⛅" : "☁";
-  return "☀";
+function chanceOfPrecip(...periods) {
+  const values = periods.map((period) => period?.probabilityOfPrecipitation?.value).filter(Number.isFinite);
+  return values.length ? Math.max(...values) : null;
 }
 
-function forecastIcon(period) {
-  const label = period.shortForecast || "Weather forecast";
-  return `<span class="forecast-icon" role="img" aria-label="${label}">${weatherSymbol(label)}</span>`;
+function forecastSlot({ heading, period, high, low = null, chance, daily = false }) {
+  const label = shortCondition(period.shortForecast);
+  const temps = daily
+    ? `<strong class="temp hilo"><span>${high}°</span><small>${low === null ? "--" : `${low}°`}</small></strong>`
+    : `<strong class="temp">${high}°</strong>`;
+  return `<article class="forecast-slot${daily ? " daily" : ""}">
+    <time>${heading}</time>${weatherIconSvg(conditionKind(period.shortForecast, period.isDaytime), period.shortForecast)}${temps}
+    <span class="condition" title="${period.shortForecast}">${label}</span>
+    <span class="slot-detail"><span class="precip">${DROP_SVG}${chance === null ? "--" : `${chance}%`}</span>${windReadout(period.windDirection, period.windSpeed)}</span>
+  </article>`;
 }
 
-function enableConditionMarquees() {
-  document.querySelectorAll(".condition-clip").forEach((clip) => {
-    const text = clip.firstElementChild;
-    if (text.scrollWidth > clip.clientWidth) {
-      const distance = text.scrollWidth - clip.clientWidth;
-      text.style.setProperty("--marquee-distance", `-${distance}px`);
-      text.classList.add("condition-marquee");
-    }
+// Each daytime period paired with the night after it: the day's high and that night's low.
+function dailyRows(periods) {
+  const rows = [];
+  periods.forEach((period, index) => {
+    if (!period.isDaytime || rows.length >= 4) return;
+    const night = periods[index + 1] && !periods[index + 1].isDaytime ? periods[index + 1] : null;
+    rows.push({ period, night });
   });
+  return rows;
 }
 
-function renderHourlyForecast(periods) {
-  return periods.slice(0, 4).map((period) => {
-    const time = new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, hour: "numeric", hour12: true }).format(new Date(period.startTime));
-    const precipitation = period.probabilityOfPrecipitation?.value;
-    const chance = precipitation === null || precipitation === undefined ? "--" : `${precipitation}%`;
-    return `<article class="forecast-slot hourly-slot">
-      <time>${time}<small>${timingCue(period)}</small></time>${forecastIcon(period)}
-      <strong>${period.temperature}°</strong><span class="condition-clip"><span>${period.shortForecast}</span></span>
-      <span class="hourly-detail">PRECIP ${chance} · ${period.windDirection} ${period.windSpeed}</span>
-    </article>`;
-  }).join("");
+function dayHeading(period) {
+  const day = (date) => new Intl.DateTimeFormat("en-CA", { timeZone: office.timezone }).format(date);
+  if (day(new Date(period.startTime)) === day(new Date())) return "Today";
+  return new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, weekday: "short" }).format(new Date(period.startTime));
 }
 
-function renderDailyForecast(periods) {
-  const days = periods.filter((period) => period.isDaytime).slice(0, 4);
-  return days.map((period) => {
-    const day = new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, weekday: "short" }).format(new Date(period.startTime)).toUpperCase();
-    const precipitation = period.probabilityOfPrecipitation?.value;
-    const chance = precipitation === null || precipitation === undefined ? "--" : `${precipitation}%`;
-    return `<article class="forecast-slot daily-slot">
-      <time>${day}</time>${forecastIcon(period)}
-      <strong>${period.temperature}°</strong><span class="condition-clip"><span>${period.shortForecast}</span></span>
-      <span class="hourly-detail">PRECIP ${chance} · ${period.windDirection} ${period.windSpeed}</span>
-    </article>`;
-  }).join("");
-}
-
-function renderForecastView(hourlyPeriods, dailyPeriods) {
-  $("#forecast-title").textContent = forecastView === "hourly" ? "NEXT HOURS" : "NEXT DAYS";
-  $("#forecast-slots").classList.remove("forecast-fade");
-  void $("#forecast-slots").offsetWidth;
-  $("#forecast-slots").classList.add("forecast-fade");
-  $("#forecast-slots").innerHTML = forecastView === "hourly" ? renderHourlyForecast(hourlyPeriods) : renderDailyForecast(dailyPeriods);
-  requestAnimationFrame(enableConditionMarquees);
+function renderForecastView() {
+  $("#forecast-title").textContent = forecastView === "hourly" ? "Next Hours" : "Next Days";
+  const slots = $("#forecast-slots");
+  slots.classList.remove("forecast-fade");
+  void slots.offsetWidth;
+  slots.classList.add("forecast-fade");
+  slots.innerHTML = forecastView === "hourly"
+    ? cachedHourlyPeriods.map((period) => forecastSlot({
+      heading: formatTime(new Date(period.startTime)).replace(":00", ""), period, high: period.temperature, chance: chanceOfPrecip(period)
+    })).join("")
+    : dailyRows(cachedDailyPeriods).map(({ period, night }) => forecastSlot({
+      heading: dayHeading(period), period, high: period.temperature, low: night?.temperature ?? null, chance: chanceOfPrecip(period, night), daily: true
+    })).join("");
 }
 
 let cachedHourlyPeriods = [];
@@ -265,191 +265,38 @@ function startForecastRotation() {
   forecastRotationTimer = setInterval(() => {
     if (!cachedHourlyPeriods.length || !cachedDailyPeriods.length) return;
     forecastView = forecastView === "hourly" ? "daily" : "hourly";
-    renderForecastView(cachedHourlyPeriods, cachedDailyPeriods);
+    renderForecastView();
   }, FORECAST_ROTATION_MS);
 }
 
-function radarUrl(date) {
-  const yyyy = date.getUTCFullYear();
-  const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(date.getUTCDate()).padStart(2, "0");
-  const hh = String(date.getUTCHours()).padStart(2, "0");
-  const min = String(date.getUTCMinutes()).padStart(2, "0");
-  const stamp = `${yyyy}${mm}${dd}${hh}${min}`;
-  return `${RADAR_HOST}/archive/data/${yyyy}/${mm}/${dd}/GIS/uscomp/n0r_${stamp}.png`;
-}
-
-function radarTime(date) {
-  return new Intl.DateTimeFormat("en-US", { timeZone: office.timezone, hour: "numeric", minute: "2-digit", hour12: true }).format(date);
-}
-
-function applyRadarCrop() {
-  const viewport = radarViewport();
-  const width = ((RADAR_BOUNDS.east - RADAR_BOUNDS.west) / (viewport.east - viewport.west)) * 100;
-  const height = ((RADAR_BOUNDS.north - RADAR_BOUNDS.south) / (viewport.north - viewport.south)) * 100;
-  const left = -((viewport.west - RADAR_BOUNDS.west) / (RADAR_BOUNDS.east - RADAR_BOUNDS.west)) * width;
-  const top = -((RADAR_BOUNDS.north - viewport.north) / (RADAR_BOUNDS.north - RADAR_BOUNDS.south)) * height;
-  Object.assign($("#radar-image").style, { width: `${width}%`, height: `${height}%`, left: `${left}%`, top: `${top}%` });
-}
-
-function project([longitude, latitude]) {
-  const viewport = radarViewport();
-  return [
-    ((longitude - viewport.west) / (viewport.east - viewport.west)) * 1200,
-    ((viewport.north - latitude) / (viewport.north - viewport.south)) * 520
-  ];
-}
-
-function coordinatesToPath(coordinates) {
-  return coordinates.map((ring) => ring.map((point, index) => {
-    const [x, y] = project(point);
-    return `${index ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join("") + "Z").join("");
-}
-
-function geometryToPath(geometry) {
-  if (geometry.type === "Polygon") return coordinatesToPath(geometry.coordinates);
-  if (geometry.type === "MultiPolygon") return geometry.coordinates.map(coordinatesToPath).join("");
-  return "";
-}
-
-function geometryTouchesViewport(geometry) {
-  const visit = (coordinates) => coordinates.some((entry) => {
-    if (typeof entry[0] === "number") {
-      const viewport = radarViewport();
-      return entry[0] >= viewport.west && entry[0] <= viewport.east
-        && entry[1] >= viewport.south && entry[1] <= viewport.north;
-    }
-    return visit(entry);
-  });
-  return visit(geometry.coordinates);
-}
-
-function overlaps(candidate, placed) {
-  return placed.some((label) => candidate.x < label.x + label.width + 8
-    && candidate.x + candidate.width + 8 > label.x
-    && candidate.y < label.y + label.height + 4
-    && candidate.y + candidate.height + 4 > label.y);
-}
-
-function cityLabels() {
-  const positions = [[10, -10], [10, 16], [-10, -10], [-10, 16], [44, -10], [44, 16], [-44, -10], [-44, 16]];
-  const [officeX, officeY] = project([office.coordinates.longitude, office.coordinates.latitude]);
-  const placed = [{ x: officeX + 10, y: officeY - 38, width: 110, height: 28 }];
-  return (office.nearbyCities || []).slice().sort((a, b) => b[3] - a[3]).filter(([, longitude, latitude]) => {
-    const [x, y] = project([longitude, latitude]);
-    return Math.hypot(x - officeX, y - officeY) > 90;
-  }).map(([name, longitude, latitude]) => {
-    const [x, y] = project([longitude, latitude]);
-    const width = name.length * 7.2 + 8;
-    const choices = positions.map(([dx, dy]) => ({ x: x + dx - (dx < 0 ? width : 0), y: y + dy - 10, width, height: 15, dx, dy }));
-    const choice = choices.find((item) => !overlaps(item, placed)) || choices.reduce((best, item) => (
-      placed.filter((label) => overlaps(item, [label])).length < placed.filter((label) => overlaps(best, [label])).length ? item : best
-    ));
-    placed.push(choice);
-    return `<g class="city-label"><circle cx="${x}" cy="${y}" r="2.7"/><path d="M${x},${y} L${choice.x + (choice.dx < 0 ? choice.width : 0)},${choice.y + 9}"/><text x="${choice.x}" y="${choice.y + 10}">${name.toUpperCase()}</text></g>`;
-  }).join("");
-}
-
-function renderGeographicOverlay(states, counties) {
-  const visibleStatePaths = states
-    .filter(geometryTouchesViewport)
-    .map((state) => `<path class="state-boundary" d="${geometryToPath(state)}"/>`).join("");
-  const nebraskaCountyPaths = counties
-    .map((county) => `<path class="county-boundary" d="${geometryToPath(county)}"/>`).join("");
-  const [officeX, officeY] = project([office.coordinates.longitude, office.coordinates.latitude]);
-  $("#geographic-overlay").innerHTML = `${visibleStatePaths}${nebraskaCountyPaths}${cityLabels()}<g class="office-marker"><path d="M${officeX},${officeY} L${officeX + 12},${officeY - 24}"/><circle cx="${officeX}" cy="${officeY}" r="9"/><circle cx="${officeX}" cy="${officeY}" r="3.5"/><text x="${officeX + 16}" y="${officeY - 27}">${office.name.toUpperCase()}</text></g>`;
-}
-
-async function loadGeographicOverlay() {
-  if (office.boundaryOverlay !== "nebraska") {
-    $("#geography-status").textContent = "REGIONAL BORDERS NOT CONFIGURED";
-    return;
-  }
-  try {
-    const boundaries = await fetchJson(BOUNDARY_DATA_URL);
-    renderGeographicOverlay(boundaries.states, boundaries.counties);
-    $("#geography-status").remove();
-  } catch (error) {
-    $("#geography-status").textContent = "BORDERS UNAVAILABLE";
-    $("#geography-status").classList.add("error");
-    console.warn("Census boundary request failed:", error);
-  }
-}
-
-function loadImage(url, date) {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve({ url, date });
-    image.onerror = () => reject(new Error("Radar frame unavailable"));
-    image.src = url;
-  });
-}
-
-let radarFrames = [];
-let frameIndex = 0;
-let playbackTimer;
-
-function playRadar() {
-  clearInterval(playbackTimer);
-  if (!radarFrames.length) return;
-  const render = () => {
-    const frame = radarFrames[frameIndex];
-    $("#radar-image").src = frame.url;
-    $("#frame-time").textContent = `RADAR FRAME: ${radarTime(frame.date)} CT`;
-    frameIndex = (frameIndex + 1) % radarFrames.length;
-  };
-  render();
-  playbackTimer = setInterval(render, RADAR_FRAME_MS);
-}
-
-async function loadRadar() {
-  if (!radarSupported()) {
-    $("#radar-status").textContent = "Radar not available";
-    $("#radar-status").className = "data-status error";
-    $("#frame-time").textContent = `IEM NEXRAD covers the contiguous U.S.; configure another radar source for ${office.name}.`;
-    return;
-  }
-  $("#radar-status").textContent = "Updating radar";
-  $("#radar-status").className = "data-status loading";
-  const latest = new Date(Date.now() - 10 * 60 * 1000);
-  latest.setUTCMinutes(Math.floor(latest.getUTCMinutes() / 5) * 5, 0, 0);
-  const requested = Array.from({ length: 8 }, (_, index) => {
-    const date = new Date(latest.getTime() - (7 - index) * 5 * 60 * 1000);
-    return loadImage(radarUrl(date), date);
-  });
-  const settled = await Promise.allSettled(requested);
-  radarFrames = settled.filter(({ status }) => status === "fulfilled").map(({ value }) => value);
-  frameIndex = 0;
-  if (radarFrames.length >= 2) {
-    $("#radar-status").textContent = `${radarFrames.length} frames live`;
-    $("#radar-status").className = "data-status live";
-    playRadar();
-  } else {
-    clearInterval(playbackTimer);
-    $("#radar-image").removeAttribute("src");
-    $("#radar-status").textContent = "Radar unavailable";
-    $("#radar-status").className = "data-status error";
-    $("#frame-time").textContent = "No recent NEXRAD frames loaded — retrying automatically.";
-  }
-}
-
-applyRadarCrop();
-loadGeographicOverlay();
 fitSlideToViewport();
 window.addEventListener("resize", fitSlideToViewport, { passive: true });
 updateClock();
-setInterval(updateClock, 1000);
+setInterval(updateClock, 15 * 1000);
+
+const weatherMap = createWeatherMap({
+  container: $("#weather-map"),
+  office,
+  basemapUrl: new URL(`${BASE}map/basemap.json`, location.href).href,
+  formatTime: (date) => `${formatTime(date)} ${zoneName(date)}`,
+  onRadarStatus: ({ state, text }) => setPill("#radar-status", state, text),
+  onWindStatus: ({ state, stations, time }) => {
+    $("#wind-status").textContent = state === "live"
+      ? `Wind · ${stations} stations · ${formatTime(time)}`
+      : "Wind data unavailable";
+  }
+});
+weatherMap.start();
+setInterval(() => weatherMap.refreshRadar(), RADAR_REFRESH_MS);
+setInterval(() => weatherMap.refreshWind(), WIND_REFRESH_MS);
+
 initializeWeatherSources().then(loadWeather).catch((error) => {
   $("#condition").textContent = "NOAA sources unavailable";
   $("#forecast-slots").innerHTML = `<div class="forecast-loading error-copy">${office.name} weather sources unavailable. Retrying automatically.</div>`;
-  $("#forecast-status").textContent = "Retrying";
-  $("#forecast-status").className = "data-status error";
+  setPill("#forecast-status", "error", "Retrying");
   console.warn("NWS source discovery failed:", error);
 });
-loadRadar();
 setInterval(() => {
   if (weatherSources) loadWeather();
   else initializeWeatherSources().then(loadWeather).catch((error) => console.warn("NWS source discovery retry failed:", error));
 }, DATA_REFRESH_MS);
-setInterval(loadRadar, RADAR_REFRESH_MS);
